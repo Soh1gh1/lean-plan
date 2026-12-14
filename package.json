@@ -1,0 +1,16 @@
+{
+  "name": "lean-plan-development",
+  "version": "1.9.4",
+  "private": true,
+  "description": "Optional source formatting tools; the application requires no Node runtime or build step.",
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "prettier": "3.6.2"
+  },
+  "scripts": {
+    "format": "prettier --write static tests/frontend",
+    "format:check": "prettier --check static tests/frontend"
+  }
+}

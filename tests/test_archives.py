@@ -1,12 +1,13 @@
 """Period boundaries must preserve history and isolate every aggregate."""
-from contextlib import closing
-from datetime import date, timedelta
-from pathlib import Path
+
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
+from datetime import date, timedelta
+from pathlib import Path
 
-from leanplan.domain import ValidationError
+from leanplan.domain import EditConflictError, ValidationError
 from leanplan.store import Store
 
 
@@ -23,8 +24,9 @@ class ArchiveTests(unittest.TestCase):
         self.temp.cleanup()
 
     def seed(self):
-        self.store.save_entry({"date": self.yesterday, "weight": 80,
-                               "training_minutes": 40, **self.macros})
+        self.store.save_entry(
+            {"date": self.yesterday, "weight": 80, "training_minutes": 40, **self.macros}
+        )
         self.store.save_entry({"date": self.day.isoformat(), **self.macros})
 
     def test_archive_keeps_today_and_carries_weight_without_a_fake_measurement(self):
@@ -61,6 +63,30 @@ class ArchiveTests(unittest.TestCase):
             self.store.delete_entry(self.yesterday)
         self.assertEqual(self.store.archive(archive_id), frozen)
 
+    def test_archive_does_not_assume_zero_intake_on_its_last_day(self):
+        self.store.save_entry({"date": self.yesterday, "weight": 80, "training_minutes": 40})
+        archive_id = self.store.archive_period({"name": "Activity only"})
+        archived = self.store.archive(archive_id)
+        self.assertIsNone(archived["entries"][0]["deficit"])
+        self.assertIsNone(archived["today_stats"]["deficit"])
+        self.assertIsNone(archived["summary"]["total_deficit"])
+        self.assertEqual(archived["summary"]["deficit_days"], 0)
+
+    def test_archive_confirmation_cannot_extend_its_preview_after_midnight(self):
+        self.seed()
+        preview_end = self.yesterday
+        self.day += timedelta(days=1)
+        before = self.store.state()
+        with self.assertRaises(EditConflictError):
+            self.store.archive_period({"name": "Cut", "end_date": preview_end})
+        self.assertEqual(self.store.state(), before)
+        archive_id = self.store.archive_period(
+            {"name": "Cut", "end_date": (self.day - timedelta(days=1)).isoformat()}
+        )
+        self.assertEqual(
+            self.store.archive(archive_id)["end_date"], (self.day - timedelta(days=1)).isoformat()
+        )
+
     def test_empty_or_today_only_cannot_create_empty_archives(self):
         for name in (None, "", " " * 4, "X" * 61, 42):
             with self.assertRaises(ValidationError):
@@ -93,7 +119,9 @@ class ArchiveTests(unittest.TestCase):
         self.seed()
         before = self.store.state()
         with self.store.connect() as db:
-            db.execute("CREATE TRIGGER prevent_delete BEFORE DELETE ON entries BEGIN SELECT RAISE(ABORT, 'test failure'); END")
+            db.execute(
+                "CREATE TRIGGER prevent_delete BEFORE DELETE ON entries BEGIN SELECT RAISE(ABORT, 'test failure'); END"
+            )
         with self.assertRaises(sqlite3.IntegrityError):
             self.store.archive_period({"name": "Cut"})
         self.assertEqual(self.store.state(), before)
